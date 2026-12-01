@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/zeptop-dev/bosun/pkg/agentproto"
 	"io"
 	"log/slog"
 	"net"
@@ -87,7 +89,19 @@ type restartChild struct {
 	Address string
 }
 
-type restartPanel struct{ lostResponsePanel }
+type restartPanel struct {
+	lostResponsePanel
+	allowDelivery bool
+}
+
+// Startup now reports promptly. Keep this shutdown fixture genuinely offline
+// until the checkpoint has been reloaded; its no-network assertion stays strict.
+func (p *restartPanel) Report(ctx context.Context, r agentproto.Report) (bool, error) {
+	if !p.allowDelivery {
+		return false, errors.New("restart fixture is offline")
+	}
+	return p.lostResponsePanel.Report(ctx, r)
+}
 
 func (p *restartPanel) Node(context.Context) (*spec.Node, bool, error) {
 	return &spec.Node{Inbounds: []spec.Inbound{{Tag: "vless", Core: "xray", Protocol: spec.VLESS, Port: 18443}}}, true, nil
@@ -188,7 +202,7 @@ func TestRestartProcessHelper(t *testing.T) {
 	c.sup = subprocess.New("xray", exe, []string{"-test.run=^TestRestartProcessHelper$", "-test.timeout=20s"}, dir, slog.Default()).WithEnv("BOSUN_RESTART_HELPER=core")
 	reg := core.NewRegistry()
 	reg.Register(c)
-	p := &restartPanel{lostResponsePanel{seen: map[uint64]bool{}}}
+	p := &restartPanel{lostResponsePanel: lostResponsePanel{seen: map[uint64]bool{}}}
 	a := New(&config.Config{DataDir: dir}, p, reg, nil, slog.Default())
 	go func() {
 		<-c.started
@@ -208,6 +222,7 @@ func TestRestartProcessHelper(t *testing.T) {
 	}
 	// Reload the durable journal, not the old in-memory counters.
 	a.trafficJournal = nil
+	p.allowDelivery = true
 	a.report(context.Background())
 	if p.total != 1000 {
 		t.Fatalf("shutdown lost final traffic: %d", p.total)

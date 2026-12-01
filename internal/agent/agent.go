@@ -168,8 +168,9 @@ type Agent struct {
 	applyErrors, reportFailures atomic.Int64
 	lastApplyOK, lastReportOK   atomic.Int64 // unix seconds
 	// reportNow asks the run loop for an out-of-band report (job results).
-	reportNow chan struct{}
-	delivery  *reportTransport // owned by Run; workers only send frozen values
+	reportNow   chan struct{}
+	feedbackNow chan struct{}
+	delivery    *reportTransport // owned by Run; workers only send frozen values
 	// doctorNow asks the run loop for a self-check a few seconds after an
 	// apply, so the panel does not show the previous state for up to ten
 	// minutes after inbounds change.
@@ -276,7 +277,7 @@ func (a *Agent) ForwardStats() []forward.Stats { return a.fwd.Snapshot() }
 
 // New builds an agent. metrics may be nil.
 func New(cfg *config.Config, driver panel.Driver, reg *core.Registry, mreg *metrics.Registry, log *slog.Logger) *Agent {
-	a := &Agent{coreChanges: make(chan coreChange), cfg: cfg, driver: driver, reg: reg, fwd: forward.NewManager(log), metrics: mreg, log: log.With("component", "agent"), started: time.Now(), kick: make(chan struct{}, 1), reportNow: make(chan struct{}, 1), doctorNow: make(chan struct{}, 1), jobsDone: map[string]bool{}, jobsRunning: map[string]bool{}}
+	a := &Agent{coreChanges: make(chan coreChange), cfg: cfg, driver: driver, reg: reg, fwd: forward.NewManager(log), metrics: mreg, log: log.With("component", "agent"), started: time.Now(), kick: make(chan struct{}, 1), reportNow: make(chan struct{}, 1), feedbackNow: make(chan struct{}, 1), doctorNow: make(chan struct{}, 1), jobsDone: map[string]bool{}, jobsRunning: map[string]bool{}}
 	dir := ""
 	if cfg != nil && cfg.DataDir != "" {
 		dir = filepath.Join(cfg.DataDir, "service-control")
@@ -338,13 +339,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer firewallTick.Stop()
 	doctorTick := time.NewTicker(10 * time.Minute)
 	defer doctorTick.Stop()
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-time.After(30 * time.Second):
-			a.runDoctor(ctx)
-		}
-	}()
+	a.scheduleDoctor()
 	a.log.Info("running", "pull", iv.Pull, "push", iv.Push)
 
 	// Beats run on their own ticker so the panel can ask for 5-10s host
@@ -393,6 +388,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	transport := newReportTransport(ctx)
 	a.delivery = transport
 	defer func() { transport.close(); a.delivery = nil }()
+	feedback := newFeedbackTransport(ctx)
+	defer feedback.close()
+	feedbackTick := time.NewTicker(time.Second)
+	defer feedbackTick.Stop()
+	// Publish startup identity promptly. Regular accounting keeps its cadence.
+	a.requestReport(ctx)
 
 	for {
 		select {
@@ -406,6 +407,19 @@ func (a *Agent) Run(ctx context.Context) error {
 			reconfigureBeat()
 		case change := <-a.coreChanges:
 			change.done <- a.activateCore(ctx, change.ctx, change.request)
+		case <-a.feedbackNow:
+			feedback.pending = true
+		case err := <-feedback.done:
+			feedback.busy = false
+			if err != nil {
+				feedback.pending = true
+				feedback.retryAt = time.Now().Add(5 * time.Second)
+				a.log.Debug("execution feedback unavailable")
+			}
+		case <-feedbackTick.C:
+			if sender, ok := a.driver.(feedbackSender); ok && feedback.pending && !feedback.busy && !time.Now().Before(feedback.retryAt) {
+				feedback.send(sender, a.executionFeedback())
+			}
 		case <-a.reportNow:
 			a.requestReport(ctx)
 		case result := <-transport.reports:
@@ -517,6 +531,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 // pullApply is one pull followed by apply when anything moved.
 func (a *Agent) pullApply(ctx context.Context) {
+	defer a.queueFeedback()
 	changed, err := a.pull(ctx)
 	if err != nil {
 		a.log.Warn("pull failed", "err", err)
@@ -538,6 +553,7 @@ func (a *Agent) pullApply(ctx context.Context) {
 // cores have had a moment to bind their listeners; the run loop does the
 // actual work so nothing races with the next pull.
 func (a *Agent) scheduleDoctor() {
+	a.queueFeedback()
 	time.AfterFunc(3*time.Second, func() {
 		select {
 		case a.doctorNow <- struct{}{}:

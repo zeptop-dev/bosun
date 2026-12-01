@@ -181,6 +181,26 @@ func main() {
 		err = hostupdate.Uninstall("bosun", os.Args[2:], removal.CleanNetwork)
 	case "docker-updater":
 		err = hostupdate.CLI("bosun", os.Args[2:])
+	case "installer-status-supported":
+		fmt.Println("installer-status-v1")
+	case "installer-status":
+		if len(os.Args) != 3 {
+			err = errors.New("installer-status requires config path")
+			break
+		}
+		var cfg *config.Config
+		cfg, err = config.Load(os.Args[2])
+		if err != nil {
+			break
+		}
+		var state map[string]bool
+		state, err = hostupdate.InstallationStatus(cfg.DataDir)
+		if err != nil {
+			break
+		}
+		for _, key := range []string{"state_received", "initial_apply_attempted", "first_report_confirmed", "doctor_completed"} {
+			fmt.Printf("%s=%t\n", key, state[key])
+		}
 	case "healthcheck":
 		fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
 		expected := fs.String("version", "", "expected running version")
@@ -287,7 +307,7 @@ func setupMode(args []string, deferred bool) (*env, error) {
 	case "local":
 	case "captain":
 		cp := cfg.Panel.Captain
-		driver, err = captain.New(captain.Config{DataDir: cfg.DataDir, OriginalURL: cp.OriginalURL, URL: cp.URL, PairCode: cp.PairCode, TokenFile: cp.TokenFile, Version: version, Timeout: cp.Timeout, OfflineMaxAge: cp.OfflineMaxAge}, log)
+		driver, err = captain.New(captain.Config{DataDir: cfg.DataDir, OriginalURL: cp.OriginalURL, URL: cp.URL, PairCode: cp.PairCode, TokenFile: cp.TokenFile, Version: version, Timeout: cp.Timeout, ConnectionMode: cp.ConnectionMode, OfflineMaxAge: cp.OfflineMaxAge}, log)
 	case "xboard":
 		x := cfg.Panel.Xboard
 		driver, err = xboard.New(xboard.Config{URL: x.URL, Token: x.Token, NodeID: x.NodeID, NodeType: x.NodeType, Timeout: x.Timeout}, log)
@@ -577,7 +597,7 @@ func cmdRun(args []string) error {
 		ag.EgressProtectedPorts = controlPorts(cfg)
 		ag.Firewall, ag.ExtraPorts = fw, extraPorts
 		current.ag = ag
-		if err := hostupdate.Readiness(ctx, "bosun", version, cfg.DataDir, nil); err != nil {
+		if err := hostupdate.Readiness(ctx, "bosun", version, cfg.DataDir, nil, ag.InstallationStatus); err != nil {
 			return err
 		}
 		return ag.Run(ctx)
@@ -652,7 +672,15 @@ func cmdRun(args []string) error {
 	}()
 	defer srv.Close()
 	log.Info("web panel", "listen", cfg.Web.Listen, "tls", panelTLS, "domain", settings.PanelDomain)
-	if err := hostupdate.Readiness(ctx, "bosun", version, cfg.DataDir, func() error { return hostupdate.Listening(cfg.Web.Listen) }); err != nil {
+	if err := hostupdate.Readiness(ctx, "bosun", version, cfg.DataDir, func() error { return hostupdate.Listening(cfg.Web.Listen) }, func() any {
+		current.Lock()
+		ag := current.ag
+		current.Unlock()
+		if ag == nil {
+			return map[string]bool{"state_received": false, "initial_apply_attempted": false, "first_report_confirmed": false, "doctor_completed": false}
+		}
+		return ag.InstallationStatus()
+	}); err != nil {
 		return err
 	}
 	return sup.run(ctx)

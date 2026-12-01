@@ -114,7 +114,7 @@ func Request(ctx context.Context, product, target string) (Job, error) {
 // `version` alone cannot prove the actual application started successfully.
 // Use the application's writable data directory: systemd ProtectSystem=strict
 // makes /tmp read-only, and PrivateTmp would hide a temporary socket from CLI.
-func Readiness(ctx context.Context, product, version, dataDir string, check func() error) error {
+func Readiness(ctx context.Context, product, version, dataDir string, check func() error, details ...func() any) error {
 	path := filepath.Join(dataDir, "."+product+"-ready.sock")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
@@ -128,6 +128,10 @@ func Readiness(ctx context.Context, product, version, dataDir string, check func
 		return err
 	}
 	srv := &http.Server{ReadHeaderTimeout: 2 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/installation" && len(details) > 0 {
+			_ = json.NewEncoder(w).Encode(details[0]())
+			return
+		}
 		if r.Method != "GET" || r.URL.Path != "/ready" {
 			http.NotFound(w, r)
 			return
@@ -180,3 +184,10 @@ func Listening(addr string) error {
 
 // NewerRelease compares strict stable release tags for host installation.
 func NewerRelease(target, current string) bool { return newer(target, current) }
+
+// InstallationStatus reads only a local root-private application socket.
+func InstallationStatus(dataDir string) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := exchange(context.Background(), filepath.Join(dataDir, ".bosun-ready.sock"), "GET", "/installation", nil, &out)
+	return out, err
+}

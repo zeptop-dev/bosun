@@ -95,7 +95,7 @@ native_init() {
 }
 native_service() {
   case "$INIT" in
-    procd) /etc/init.d/bosun "$1" ;;
+    procd) if [ "$1" = status ]; then /etc/init.d/bosun running; else /etc/init.d/bosun "$1"; fi ;;
     systemd) systemctl "$1" "$PRODUCT" ;;
     openrc) rc-service "$PRODUCT" "$1" ;;
   esac
@@ -285,6 +285,17 @@ captain_preflight() {
       *) echo 'Captain preflight: unexpected HTTP response; no pairing code or node token was sent.' >&2; rm -rf "$check_dir"; return 1 ;;
     esac
   done
+  if [ "$check_ok" = 1 ]; then
+    check_clock=$(sed -n 's/.*"time"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$check_dir/body")
+    case "$check_clock" in ''|*[!0-9]*) ;; *)
+      if [ "${#check_clock}" -le 12 ]; then
+        check_skew=$(( $(date +%s) - check_clock ))
+        [ "$check_skew" -ge 0 ] || check_skew=$(( -check_skew ))
+        if [ "$check_skew" -gt 120 ]; then echo 'Clock warning: more than 120 seconds from Captain; verify NTP/time settings. The installer did not change the clock.' >&2
+        else echo 'Clock check passed (within 120 seconds of Captain).'; fi
+      fi ;;
+    esac
+  fi
   rm -rf "$check_dir"
   [ "$check_ok" = 1 ] || {
     echo 'Captain preflight: neither Agent nor main health returned a compatible Captain response; check the endpoint and reverse-proxy paths. No pairing code or node token was sent.' >&2; return 1
@@ -442,8 +453,21 @@ case "$(uname -m)" in
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+TMP=$(mktemp -d)
+INSTALL_STAGE='endpoint preflight'
+INSTALL_STARTED=$(date +%s)
+install_stage() { INSTALL_STAGE=$2; printf '\n[%s/7] %s\n' "$1" "$2"; }
+install_exit() {
+  install_rc=$?
+  if [ "$install_rc" != 0 ]; then printf '\nInstallation stopped at: %s (exit %s). Check the named stage and retry; existing configuration is preserved.\n' "$INSTALL_STAGE" "$install_rc" >&2; fi
+  rm -rf "$TMP"
+}
+trap install_exit EXIT
+trap 'exit 1' HUP INT TERM
+install_stage 1 'Checking Captain endpoint and platform'
+printf 'Platform: %s / %s; service: %s; source: %s\n' "$(uname -s)" "$ARCH" "${INIT:-docker}" "$DOWNLOAD_SOURCE"
 captain_preflight
+install_stage 2 'Downloading and verifying application and service files'
 resolve_version
 echo "downloading bosun $VERSION ($ARCH) via $DOWNLOAD_SOURCE"
 fetch -o "$TMP/bosun" "$BASE/bosun-linux-$ARCH"
@@ -461,6 +485,15 @@ if [ "$DOWNLOAD_SOURCE" = captain ] && [ -f /etc/bosun/config.yaml ]; then
     exit 1
   fi
 fi
+# Fetch every native service dependency before replacing the old binary.
+if [ "$MODE" = binary ]; then
+  case "$INIT" in systemd) SERVICE_FILE=bosun.service ;; procd) SERVICE_FILE=bosun.procd ;; openrc) SERVICE_FILE=bosun.initd ;; esac
+  if [ "$DOWNLOAD_SOURCE" = captain ]; then SERVICE_URL="$CAPTAIN/api/agent/downloads/bootstrap/$SERVICE_FILE"
+  else SERVICE_URL="https://raw.githubusercontent.com/$REPO/$VERSION/deploy/$SERVICE_FILE"; fi
+  fetch -o "$TMP/$SERVICE_FILE" "$SERVICE_URL"
+  [ -s "$TMP/$SERVICE_FILE" ] || { echo 'Service file download was empty; existing binary preserved.' >&2; exit 1; }
+fi
+install_stage 3 'Preparing system dependencies'
 if [ "$MODE" = binary ]; then mkdir -p /usr/local/bin; install_file 0755 "$TMP/bosun" /usr/local/bin/bosun.new; move_file /usr/local/bin/bosun.new /usr/local/bin/bosun; fi
 
 # System packages belong to the host's package manager, independently of the
@@ -598,6 +631,7 @@ ask_secret() {
 }
 random_port() { awk 'BEGIN{srand(); print 20000+int(rand()*40000)}'; }
 
+install_stage 4 'Preparing configuration (preserving existing settings)'
 NODE_MODE_LINE=""
 [ "$NODE_MODE" != monitor ] || NODE_MODE_LINE="node_mode: monitor"
 # Old releases use strict configuration parsing. Their GitHub default must not
@@ -706,10 +740,14 @@ YAML
   fi
   docker compose up -d bosun
   if [ "$WEB_UPGRADE" = 1 ]; then "$TMP/bosun" docker-updater setup --dir /opt/bosun; fi
+  install_stage 7 'Verifying the running Docker application'
+  docker compose exec -T bosun healthcheck || { echo 'Container started but application readiness is not confirmed; inspect Docker logs.' >&2; exit 1; }
+  echo 'Docker application is running. Pairing, applied configuration and Doctor remain separate checks in Captain.'
   echo 'bosun installed with Docker. Manage: cd /opt/bosun && docker compose logs -f'
   exit 0
 fi
 
+install_stage 5 'Checking configured network permissions'
 # Older pinned binaries may not implement preparation. Preserve existing
 # configs; the command creates only the configured non-root account.
 if [ "$NODE_MODE" != monitor ] && /usr/local/bin/bosun private-access-supported >/dev/null 2>&1; then
@@ -727,13 +765,13 @@ if [ "$FIRST_INSTALL" = 1 ] && [ -z "$CAPTAIN" ]; then
   fi
 fi
 
+install_stage 6 'Registering and starting the service'
 if [ "$INIT" = systemd ]; then
   if [ "$DOWNLOAD_SOURCE" = captain ]; then SERVICE_URL="$CAPTAIN/api/agent/downloads/bootstrap/bosun.service"
   else SERVICE_URL="https://raw.githubusercontent.com/$REPO/$VERSION/deploy/bosun.service"; fi
-  fetch -o "$TMP/bosun.service" "$SERVICE_URL"
   install_file 0644 "$TMP/bosun.service" /etc/systemd/system/bosun.service
   systemctl daemon-reload
-  systemctl enable --now bosun
+  systemctl enable bosun
   systemctl restart bosun
   sleep 2
   systemctl --no-pager --lines=5 status bosun || true
@@ -741,7 +779,6 @@ if [ "$INIT" = systemd ]; then
 elif [ "$INIT" = procd ]; then
   if [ "$DOWNLOAD_SOURCE" = captain ]; then SERVICE_URL="$CAPTAIN/api/agent/downloads/bootstrap/bosun.procd"
   else SERVICE_URL="https://raw.githubusercontent.com/$REPO/$VERSION/deploy/bosun.procd"; fi
-  fetch -o "$TMP/bosun.procd" "$SERVICE_URL"
   install_file 0755 "$TMP/bosun.procd" /etc/init.d/bosun
   /etc/init.d/bosun enable
   /etc/init.d/bosun restart
@@ -749,7 +786,6 @@ elif [ "$INIT" = procd ]; then
 else
   if [ "$DOWNLOAD_SOURCE" = captain ]; then SERVICE_URL="$CAPTAIN/api/agent/downloads/bootstrap/bosun.initd"
   else SERVICE_URL="https://raw.githubusercontent.com/$REPO/$VERSION/deploy/bosun.initd"; fi
-  fetch -o "$TMP/bosun.initd" "$SERVICE_URL"
   install_file 0755 "$TMP/bosun.initd" /etc/init.d/bosun
   chmod 0755 /etc/init.d/bosun
   rc-update add bosun default >/dev/null 2>&1 || true
@@ -758,6 +794,30 @@ else
   rc-service bosun status || true
   echo "bosun $VERSION installed. Logs: tail -f /var/log/bosun.log"
 fi
+install_stage 7 'Verifying service and Captain feedback'
+if ! native_service status >/dev/null 2>&1; then
+  echo 'Service did not stay running; installation is incomplete. Inspect the service logs above.' >&2
+  exit 1
+fi
+if [ -n "$CAPTAIN" ] && /usr/local/bin/bosun installer-status-supported >/dev/null 2>&1; then
+  install_confirmed=0
+  install_attempt=0
+  while [ "$install_attempt" -lt 15 ]; do
+    if /usr/local/bin/bosun installer-status /etc/bosun/config.yaml > "$TMP/installation-status" 2>/dev/null; then
+      if grep -q '^first_report_confirmed=true$' "$TMP/installation-status"; then install_confirmed=1; break; fi
+    fi
+    install_attempt=$((install_attempt+1))
+    sleep 2
+  done
+  if [ "$install_confirmed" = 1 ]; then
+    echo 'Captain authenticated state received and first report confirmed.'
+  else
+    echo 'Service is running; Captain pairing/state/report confirmation is still pending. Check endpoint reachability and service logs; do not treat this as a completed pairing.' >&2
+    exit 1
+  fi
+  echo 'Configuration application, core readiness and network enforcement: check Captain execution receipts and Doctor.'
+fi
+printf 'Installation finished in %s seconds. Existing configuration and identity were retained when present.\n' "$(( $(date +%s) - INSTALL_STARTED ))"
 if [ -z "$CAPTAIN" ]; then
   echo
   PORT=$(grep -E '^\s*listen:' /etc/bosun/config.yaml | sed -n 's/.*listen: *"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' | head -1)

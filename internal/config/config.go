@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zeptop-dev/bosun/pkg/agentdownload"
+	"github.com/zeptop-dev/bosun/pkg/agentproto"
 	"github.com/zeptop-dev/bosun/pkg/selfupdate"
 	"github.com/zeptop-dev/bosun/pkg/spec"
 )
@@ -174,6 +175,7 @@ type SnellCore struct {
 
 // CaptainPanel configures the Captain driver.
 type CaptainPanel struct {
+	ConnectionMode string        `yaml:"connection_mode"`
 	OriginalURL    string        `yaml:"-"`
 	DownloadSource string        `yaml:"download_source"` // github (default) or captain, including managed cores and updates
 	URL            string        `yaml:"url"`
@@ -288,6 +290,9 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Panel.Driver == "xboard" && c.Panel.Xboard == nil {
 		return nil, fmt.Errorf("config: panel.xboard is required when driver is xboard")
+	}
+	if c.Panel.Captain != nil && c.Panel.Captain.ConnectionMode != "" && !agentproto.ValidChannelMode(c.Panel.Captain.ConnectionMode) {
+		return nil, fmt.Errorf("config: invalid panel.captain.connection_mode")
 	}
 	if c.Panel.Captain != nil && (c.Panel.Captain.OfflineMaxAge < 0 || c.Panel.Captain.OfflineMaxAge > 24*time.Hour) {
 		return nil, fmt.Errorf("config: panel.captain.offline_max_age must be between 0 and 24h")

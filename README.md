@@ -1866,3 +1866,5 @@ Naive retains its existing wire usernames. User counters aggregate that login's
 traffic across Naive inbounds, while inbound totals remain separate; the adapter
 does not claim per-user-per-inbound attribution from a shared username counter.
 Use bosun v0.101.0 or later along with the panel to obtain the corrected stats registration.
+
+Unreleased: [Agent communication modes and installation feedback](docs/AGENT_CHANNELS.md) describe automatic WebSocket / HTTP / Pull selection, immediate execution receipts and staged readiness checks.

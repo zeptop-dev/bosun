@@ -219,6 +219,8 @@ func TestCaptainPreflightRunsBeforeInstallAndUpgradeDownloads(t *testing.T) {
 						fmt.Fprint(w, `{"tag_name":"v0.89.0"}`)
 					case strings.HasSuffix(r.URL.Path, "/bosun-linux-amd64"):
 						w.Write(bin)
+					case strings.HasSuffix(r.URL.Path, "/bosun.service"):
+						fmt.Fprint(w, "[Unit]\nDescription=bosun\n")
 					case strings.HasSuffix(r.URL.Path, "/SHA256SUMS"):
 						fmt.Fprintf(w, "%x  bosun-linux-amd64\n", sum)
 					default:

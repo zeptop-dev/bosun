@@ -81,6 +81,7 @@ func (a *Agent) LastDoctor() *doctor.Report {
 // runDoctor is the periodic run; the result rides on the next report when
 // it changed, and at least every 30 minutes.
 func (a *Agent) runDoctor(ctx context.Context) {
+	defer a.queueFeedback()
 	// Before judging the node, put back anything outside bosun has taken
 	// away since the last look. A line shaper that re-applies itself
 	// (tcpfit's qdisc unit, a hand-run tc script) deletes the root qdisc

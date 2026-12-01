@@ -110,6 +110,7 @@ func (a *Agent) dependencyRetryDue(at time.Time) bool {
 }
 
 func (a *Agent) reconcileAfterPull(ctx context.Context, changed bool, at time.Time) bool {
+	defer a.queueFeedback()
 	if changed {
 		a.dependencyRecovery = dependencyRecovery{}
 	}

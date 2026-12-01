@@ -117,6 +117,8 @@ func TestCaptainBootstrapDownloadsAndChecksWithoutGitHub(t *testing.T) {
 					fmt.Fprintf(w, `{"tag_name":%q}`, v)
 				case strings.HasSuffix(r.URL.Path, "/bosun-linux-amd64"):
 					w.Write(bin)
+				case strings.HasSuffix(r.URL.Path, "/bosun.service"):
+					fmt.Fprint(w, "[Unit]\nDescription=bosun\n")
 				case strings.HasSuffix(r.URL.Path, "/SHA256SUMS"):
 					sum := hex.EncodeToString(digest[:])
 					if fail == "checksum" {
@@ -151,7 +153,7 @@ func TestCaptainBootstrapDownloadsAndChecksWithoutGitHub(t *testing.T) {
 				if err != nil || !strings.Contains(string(output), "verified") {
 					t.Fatalf("bootstrap: %v %s", err, output)
 				}
-				if len(hits) != 4 || hits[0] != "/api/agent/health" {
+				if len(hits) != 5 || hits[0] != "/api/agent/health" {
 					t.Fatalf("hits %v", hits)
 				}
 			} else if err == nil {

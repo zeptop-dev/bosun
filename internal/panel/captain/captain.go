@@ -32,6 +32,8 @@ import (
 
 // Config is the connection setup.
 type Config struct {
+	ConnectionMode string
+
 	DataDir       string
 	OriginalURL   string
 	URL           string        // panel base URL
@@ -44,6 +46,17 @@ type Config struct {
 
 // Client is a Captain driver.
 type Client struct {
+	channelPolicyMu       sync.Mutex
+	channelPolicyRevision atomic.Uint64
+	nextChannelPolicy     time.Time
+	channelMu             sync.Mutex
+	channelMode           atomic.Value
+	feedbackSupported     atomic.Bool
+	peer                  *channelPeer
+	nextChannel           time.Time
+	pullUntil             time.Time
+	channelReason         string
+
 	connectionPending         atomic.Value
 	connectionReceiptBusy     atomic.Bool
 	connectionGeneration      atomic.Uint64
@@ -89,6 +102,7 @@ type Client struct {
 	// on the panel reaches the agent within a second or two.
 	changed   chan struct{}
 	watchOnce sync.Once
+	closeOnce sync.Once
 	stop      chan struct{}
 }
 
@@ -100,13 +114,12 @@ func (c *Client) Changed() <-chan struct{} {
 
 // Close stops the watcher (the agent calls it when it shuts down).
 func (c *Client) Close() error {
-	c.closeDiagnostics()
-	c.watchOnce.Do(func() {}) // never start after Close
-	select {
-	case <-c.stop:
-	default:
-		close(c.stop)
-	}
+	c.closeOnce.Do(func() {
+		c.watchOnce.Do(func() {}) // never start after Close
+		close(c.stop)             // close admission before releasing the active connection
+		c.closeChannel()
+		c.closeDiagnostics()
+	})
 	return nil
 }
 
@@ -120,7 +133,11 @@ func (c *Client) watch() {
 		default:
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		moved, err := c.fetchWait(ctx, "30s")
+		wait := "20s"
+		if c.channelHTTPMode() == "pull" {
+			wait = ""
+		}
+		moved, err := c.fetchWait(ctx, wait)
 		cancel()
 		if err != nil {
 			c.log.Debug("state watch", "err", err)
@@ -130,6 +147,13 @@ func (c *Client) watch() {
 			case <-time.After(5 * time.Second):
 			}
 			continue
+		}
+		if wait == "" && err == nil {
+			select {
+			case <-c.stop:
+				return
+			case <-time.After(5 * time.Second):
+			}
 		}
 		if moved {
 			select {
@@ -150,6 +174,10 @@ func (c *Client) UpgradeRequested() string {
 // New returns a driver. It loads a stored token if present; pairing happens
 // on the first state fetch when only a pairing code is configured.
 func New(cfg Config, log *slog.Logger) (*Client, error) {
+	if cfg.ConnectionMode != "" && !agentproto.ValidChannelMode(cfg.ConnectionMode) {
+		return nil, fmt.Errorf("captain: invalid connection_mode")
+	}
+
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("captain: url is required")
 	}
@@ -233,6 +261,7 @@ func (c *Client) doClient(ctx context.Context, hc *http.Client, method, path str
 		rd = bytes.NewReader(b)
 	}
 	origin := c.endpoint()
+	connectionGeneration := c.connectionGeneration.Load()
 	req, err := http.NewRequestWithContext(ctx, method, origin+path, rd)
 	if err != nil {
 		return 0, nil, nil, err
@@ -262,13 +291,16 @@ func (c *Client) doClient(ctx context.Context, hc *http.Client, method, path str
 			req.Header.Set(agentproto.ConnectionCursorHeader, cursor)
 		}
 	}
-	resp, err := hc.Do(req)
+	resp, err := c.channelRequest(hc, req)
 	if err != nil {
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
+	if origin == c.endpoint() && connectionGeneration == c.connectionGeneration.Load() && (resp.StatusCode == 200 || resp.StatusCode == 204 || resp.StatusCode == 304) {
+		c.acceptChannelHeaders(resp.Header)
+	}
 	// Status alone is authoritative even when the error body is truncated or stalls.
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && origin == c.endpoint() && connectionGeneration == c.connectionGeneration.Load() {
 		c.revokeLease()
 	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
