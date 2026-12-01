@@ -1,4 +1,4 @@
-# Captain communication channels (unreleased)
+# Captain communication channels (bosun v0.102.0 / Captain v1.72.0)
 
 `panel.captain.connection_mode` accepts `auto`, `websocket`, `http`, `pull`.
 Omission starts automatic capability negotiation. Captain's per-node policy is
