@@ -1868,3 +1868,8 @@ does not claim per-user-per-inbound attribution from a shared username counter.
 Use bosun v0.101.0 or later along with the panel to obtain the corrected stats registration.
 
 bosun v0.102.0 / Captain v1.72.0: [Agent communication modes and installation feedback](docs/AGENT_CHANNELS.md) describe automatic WebSocket / HTTP / Pull selection, immediate execution receipts and staged readiness checks.
+
+Bosun v0.102.1 refreshes monitoring, UI and build dependencies while retaining the
+existing SSH key formats. Legacy DSA key migration and removal are deferred to
+the coordinated 2.0 compatibility break. Proxy-core selection and Agent
+configuration remain unchanged.

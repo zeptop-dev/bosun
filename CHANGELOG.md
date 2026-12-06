@@ -1,5 +1,7 @@
 # Changelog
 
+- **v0.102.1** (2026-12-05) — Apply reviewed monitoring, frontend and pinned GitHub Actions dependency updates. Correct platform metric handling through gopsutil v4.26.11 and refresh the UI build stack. Retain the existing SSH key parser and its network/DNS dependency chain for 1.x compatibility; defer removal of legacy DSA SSH key support to the coordinated 2.0 migration. No agent-protocol, configuration, proxy-core or rollback-floor change.
+
 - **v0.102.0** (2026-12-01) — Agent channels and installation feedback: Add negotiated automatic WebSocket / HTTP long-poll / periodic Pull channels with bounded fallback, reconnection, transport observations and unchanged durable accounting. Send fresh application/Doctor feedback promptly; improve staged installation and distinguish process readiness from authenticated reporting. Existing HTTP agents remain compatible.
 
   - Route selected sing-box/Extended inbounds through managed reverse WireGuard with both source address families bound, modern DNS resolution, audit/private-route precedence and per-user shaping marks. Add protocol-specific capability reporting, aggregate bare-login SOCKS/HTTP counters for WG entries, standalone sing-box bindings and modern-Xray user-WG transit. Preserve old-agent capability boundaries and reject conflicting routing overrides, address/MTU conflicts and core-only private policies. Reject standalone SOCKS usernames that collide with subscriber statistics identities. No automatic proxy-core upgrade or native protocol substitution.
